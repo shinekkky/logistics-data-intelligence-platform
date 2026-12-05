@@ -60,7 +60,8 @@ REQUIRED_DIMENSIONS = (
     "dim_station",
     "dim_route",
     "dim_vehicle",
-    "dim_customer",
+    "dim_freight_customer",
+    "dim_passenger",
     "dim_organization",
     "dim_driver",
 )

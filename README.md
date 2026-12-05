@@ -193,7 +193,7 @@ The offline warehouse follows a layered architecture:
 | Layer | Responsibility | Example naming |
 | --- | --- | --- |
 | ODS | Source-aligned ingestion, technical audit columns, minimal cleansing | `ods_freight_order_di` |
-| DIM | Conformed dimensions, surrogate keys, SCD history | `dim_customer` |
+| DIM | Conformed dimensions, surrogate keys, SCD history | `dim_freight_customer` |
 | DWD | Cleaned, standardized, explicitly grained detail facts | `dwd_freight_tracking_event` |
 | DWS | Reusable period aggregates at defined dimensional grains | `dws_freight_daily` |
 | ADS | Business-facing metrics and monitoring outputs | `ads_freight_overview` |

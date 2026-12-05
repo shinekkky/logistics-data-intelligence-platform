@@ -76,7 +76,8 @@ ADS  (application-facing metrics and monitoring)
 
 | 源表类型 | 示例 | ODS 策略 |
 | --- | --- | --- |
-| 低频参考数据 | 城市、站点、线路、车辆、司机 | 每日全量 `df`，按自然键去重 |
+| 源主数据 | `source_city`、`source_organization` | 每日全量 `df`，按自然键去重 |
+| 低频参考数据 | 客户、乘客、站点、线路、车辆、司机 | 每日全量 `df`，按自然键去重 |
 | 可变业务实体 | 订单、运单、车票、班次 | 按 `updated_at` 增量 `di`，保留每日版本 |
 | 追加事件 | 轨迹、检票、支付流水 | 按事件时间/主键增量 `di`，只追加，不覆盖历史 |
 | 支付/退款尝试 | 支付、退款、改签 | 按更新水位增量，保留状态变化版本 |
@@ -85,17 +86,35 @@ ADS  (application-facing metrics and monitoring)
 
 **目标**：为事实表提供稳定、可复用、有历史的一致维度。
 
-- 表：`dim_date`、`dim_city`、`dim_station`、`dim_route`、`dim_vehicle`、`dim_customer`、
-  `dim_organization`、`dim_driver`。
+- 表：`dim_date`、`dim_city`、`dim_station`、`dim_route`、`dim_vehicle`、
+  `dim_freight_customer`、`dim_passenger`、`dim_organization`、`dim_driver`。
 - 代理键：`<entity>_key BIGINT`，由仓库稳定生成；事实表只保存代理键，不直接用源 ID 连接。
 - 业务键：
   - `dim_city.city_code`；
   - `dim_station (source_domain, station_code)`；
   - `dim_route (source_domain, route_code)`；
   - `dim_vehicle (source_domain, vehicle_code)`；
-  - `dim_customer (source_domain, source_customer_id)`；
+  - `dim_freight_customer.customer_code`；
+  - `dim_passenger.passenger_no`；
   - `dim_organization.org_code`；
   - `dim_driver.driver_no`。
+
+**源主数据 → ODS → DIM 映射**（Batch 2 落地为 ODS 外部表后构建）：
+
+| 源实体 | ODS 计划表 | 仓库维度 |
+| --- | --- | --- |
+| `source_city` | `ods_source_city_df` | `dim_city` |
+| `source_organization` | `ods_source_organization_df` | `dim_organization` |
+| `freight_customer` | `ods_freight_customer_df` | `dim_freight_customer` |
+| `passenger_info` | `ods_passenger_info_df` | `dim_passenger` |
+
+> **键语义**：源 ID 是操作型标识；`*_key` 是仓库代理键（分析型标识）。两者取值不同，
+> 不得假设相等；ODS 保留源 ID 用于追溯，DWD 及以上只保存代理键。
+> 维度表由仓库 ETL 独立维护，源库不感知、不引用任何 `dim_*` 对象。
+
+**客户维度分域决策**：货运客户（企业/个人货主）与乘客（自然人）是不同实体，
+分别使用 `dim_freight_customer` 与 `dim_passenger`，不建共享客户维表；
+共享主体（party）维度仅在出现明确跨域业务需求时再评估。
 - 分区：维度表体量小，设计为**不按日期分区**的完整历史表，以单个已压缩数据集维护；
   不采用每日全量快照堆积，避免无意义的存储和版本重复。`dim_date` 为预生成静态表。
 - 维度表全量重算后发布；或对 SCD2 使用受控 merge。两种方式都必须保证当前版本唯一。
@@ -150,7 +169,7 @@ ADS  (application-facing metrics and monitoring)
 | --- | --- | --- |
 | Hive 数据库 | `logistics_<layer>` | `logistics_ods`, `logistics_dwd` |
 | ODS 表 | `ods_<domain>_<entity>_<di|df>` | `ods_freight_order_di` |
-| DIM 表 | `dim_<entity>` | `dim_customer` |
+| DIM 表 | `dim_<entity>` | `dim_freight_customer` |
 | DWD 表 | `dwd_<domain>_<subject>_<detail|event>` | `dwd_freight_tracking_event` |
 | DWS 表 | `dws_<domain>_<subject>_<period>` | `dws_freight_daily` |
 | ADS 表 | `ads_<subject>_<purpose>` | `ads_transport_exception` |
@@ -165,7 +184,7 @@ ADS  (application-facing metrics and monitoring)
 
 | 类型 | 规范 | 示例 |
 | --- | --- | --- |
-| 主键/代理键 | `*_id` 为源主键，`*_key` 为维度代理键 | `waybill_id`, `customer_key` |
+| 主键/代理键 | `*_id` 为源主键，`*_key` 为维度代理键 | `waybill_id`, `freight_customer_key` |
 | 业务键 | `*_no` 或 `*_code` | `order_no`, `route_code` |
 | 金额 | `*_amount` | `paid_amount` |
 | 计数 | `*_cnt` | `order_cnt` |
@@ -200,7 +219,7 @@ ADS  (application-facing metrics and monitoring)
 
 1. **源主键**：如 `order_id`、`tracking_id`、`ticket_id`，用于追溯源记录。
 2. **业务唯一键**：如 `order_no`、`event_id`、`checkin_no`，用于跨系统/幂等识别。
-3. **维度代理键**：如 `customer_key`，用于事实关联和 SCD 历史。
+3. **维度代理键**：如 `freight_customer_key`、`passenger_key`，用于事实关联和 SCD 历史。
 4. **事实唯一键**：由粒度决定，如 `(dt, waybill_id)` 或 `(dt, ticket_id)`。
 
 ### 5.2 主要唯一性约定
@@ -280,9 +299,20 @@ SCD3 不采用；当前状态查询通过 `is_current = 1` 或版本区间完成
 统一字段：
 
 - `effective_from DATETIME`：版本生效时间，来源于可审计的业务更新时间；
-- `effective_to DATETIME`：版本失效时间，当前版本为 `NULL` 或远未来哨兵值（二选一，全项目统一）；
+- `effective_to DATETIME`：版本失效时间，**统一使用 `NULL` 表示当前版本**（本项目决策，
+  不使用哨兵值）；有效性区间为半开区间 `[effective_from, effective_to)`；
 - `is_current TINYINT(1)`：当前版本标记；
-- `version_number INT`：同一自然键的递增版本号。
+- `version_number INT`：同一自然键的递增版本号；
+- `created_at / updated_at`：ETL 写入/更新审计时间，与业务有效性区间相互独立。
+
+**有效性区间规则**：
+
+- 有效性区间为半开区间 `[effective_from, effective_to)`：`effective_to` 等于下一版本的
+  `effective_from`；
+- 相邻版本不得重叠，也不得存在间断；
+- `effective_from` 必须早于 `effective_to`；
+- 每个自然键至多一个 `is_current = 1` 的版本，且该版本 `effective_to` 为 `NULL`；
+- 维度查询按“事件时刻/快照日落在哪个版本区间”选择版本，即 as-of join。
 
 加载步骤：
 
@@ -294,6 +324,13 @@ SCD3 不采用；当前状态查询通过 `is_current = 1` 或版本区间完成
    - Type 2 字段变化：关闭旧版本（`effective_to`、`is_current=0`），插入新版本。
 4. 使用确定性顺序和唯一约束保证同一自然键只有一个当前版本。
 5. 迟到的维度变更：按业务生效时间插入历史版本或修正边界；必须重新评估受影响事实的维度和指标。
+
+**迟到变更纠正策略**：
+
+1. 按业务生效时间插入新版本，并修正相邻版本的 `effective_to` / `is_current` 边界；
+2. 若历史区间被改写，生成受影响（自然键 × 日期区间）清单，列入事实分区回溯重算计划；
+3. 重算前不得静默覆盖任何历史版本；边界冲突（重叠、间断）进入质量隔离；
+4. 纠正操作记录原因、发起人与影响范围，保证可审计。
 
 事实表保存代理键，所以 SCD 变化不会原地改写历史事实。查询“当前维度属性”时显式使用当前版本，
 查询“事件时属性”时使用事实中已固化的代理键。
@@ -328,7 +365,7 @@ SCD3 不采用；当前状态查询通过 `is_current = 1` 或版本区间完成
 - 行数增加，查询当前视图必须过滤 `is_current = 1`；
 - 事实关联必须选择快照日或事件时刻对应的版本；
 - 迟到维度变更可能要求回溯历史分区或补充映射，需记录影响范围；
-- `effective_to` 的空值/哨兵方案必须在 Batch 2 统一，不能混用。
+- 当前版本的 `effective_to` 统一为 `NULL`（已决策，不再开放）。
 
 ### 7.5 维度唯一性约束
 
@@ -336,10 +373,12 @@ SCD3 不采用；当前状态查询通过 `is_current = 1` 或版本区间完成
 
 1. `*_key` 代理键在全表唯一；
 2. 同一自然键的 `(natural_key, effective_from)` 唯一；
-3. 同一自然键最多一个 `is_current = 1`，且版本区间不得重叠；
+3. 同一自然键最多一个 `is_current = 1`，且版本区间（半开区间 `[effective_from, effective_to)`）
+   不得重叠、不得间断；
 4. 同一自然键的 `version_number` 连续且唯一；
-5. 当前版本的 `effective_to` 为空（或全项目统一的哨兵值）；
-6. 事实表引用的代理键在维度历史中存在。
+5. 当前版本的 `effective_to` 为 `NULL`；
+6. `effective_from < effective_to`；
+7. 事实表引用的代理键在维度历史中存在。
 
 字段类表中标注的 `NK` 表示自然键，不代表该字段在整张 SCD2 表上全局唯一。
 
@@ -353,7 +392,7 @@ SCD3 不采用；当前状态查询通过 `is_current = 1` 或版本区间完成
 - **唯一键**：`(dt, order_detail_id)`。
 - **表类型**：按日累计快照事实。
 - **来源**：`freight_order`、`freight_order_detail`、`freight_customer`、`freight_route` 等 ODS/DIM。
-- **主要维度**：`order_date_key`、`customer_key`、`origin_city_key`、`dest_city_key`、`sales_org_key`。
+- **主要维度**：`order_date_key`、`freight_customer_key`、`origin_city_key`、`dest_city_key`、`sales_org_key`。
 - **主要度量**：`package_count`、`weight_kg`、`volume_m3`、`declared_value`、
   `order_total_freight_amount`（订单级、非可加，禁止跨明细行直接求和）。
 - **关键字段**：`order_id`、`order_detail_id`、订单/明细状态、订单创建时间、计划提货/送达时间、
@@ -367,7 +406,7 @@ SCD3 不采用；当前状态查询通过 `is_current = 1` 或版本区间完成
 - **唯一键**：`(dt, waybill_id)`。
 - **表类型**：按日累计快照事实。
 - **来源**：`freight_waybill`、订单、车辆、司机、线路 ODS 与 DIM。
-- **主要维度**：`customer_key`、`vehicle_key`、`driver_key`、`route_key`、起终点城市键、
+- **主要维度**：`freight_customer_key`、`vehicle_key`、`driver_key`、`route_key`、起终点城市键、
   承运组织键。
 - **主要度量/派生**：
   - `pickup_delay_minutes`：实际提货 - 计划提货；
@@ -398,7 +437,7 @@ SCD3 不采用；当前状态查询通过 `is_current = 1` 或版本区间完成
 - **表类型**：按日累计快照事实。
 - **来源**：`passenger_ticket`、`passenger_order`、`passenger_schedule`、`passenger_route`、
   站点与车辆 ODS/DIM。
-- **主要维度**：`passenger_customer_key`、`schedule_key`、`route_key`、`passenger_vehicle_key`、
+- **主要维度**：`passenger_key`、`schedule_key`、`route_key`、`passenger_vehicle_key`、
   `origin_station_key`、`dest_station_key`、班次日期键、订单与订单渠道。
 - **主要度量/标记**：`fare_amount`、`discount_amount`、`paid_amount`、`ticket_cnt`（每行 1）、
   `is_issued`、`is_checked_in`、`is_used`、`is_refunded`、`is_changed`、`is_cancelled`、
@@ -413,7 +452,7 @@ SCD3 不采用；当前状态查询通过 `is_current = 1` 或版本区间完成
 - **表类型**：事件事实。
 - **来源**：`passenger_checkin` ODS，关联车票、班次、站点和乘客维度。
 - **分区**：`dt = DATE(checkin_time)`。
-- **主要维度**：`ticket_key`、`passenger_customer_key`、`schedule_key`、`station_key`、
+- **主要维度**：`ticket_key`、`passenger_key`、`schedule_key`、`station_key`、
   检票日期键。
 - **主要度量/标记**：`checkin_status`、`is_success`、`minutes_before_departure`、
   `is_outside_window`、`is_revoked`、`failure_reason`。
@@ -598,15 +637,37 @@ SCD3 不采用；当前状态查询通过 `is_current = 1` 或版本区间完成
 | `duplicate_purchase_passenger_cnt` | 重复购票乘客数 | 同乘客同班次持有多张有效票的去重乘客数；仅监测，不自动阻断 | 出票日 |
 | `checkin_success` 去重键 | 成功检票唯一性 | 每张车票最多一次 `SUCCESS`，按车票去重 | 检票事件日 |
 
-收入口径说明：
+金额口径原则见 11.3；改签链分析必须使用有效票/最终票链路，避免把原票和新票重复当作有效票。
 
-- `ticket_gross_amount` 是票面毛额；`refund_amount` 是退款发生额；两者不构成严格的会计收入确认。
-- 本项目将提供“日现金口径净票款 = 当日出票票面 - 当日成功退款 + 改签正差价 - 改签负差价”，
-  字段必须命名为现金/毛额相关名称，不能声称是经审计收入。
-- 一张票被改签时，原票和新票都可能有票面金额；统计出票毛额可以按出票事件计，但后续分析必须
-  使用有效票/最终票链路，避免把原票和新票重复当作有效票。
+### 11.3 现金流与收入口径
 
-### 11.3 通用指标注意事项
+**口径原则**：本项目所有金额指标均为现金/业务量口径，不是会计收入；不得把净现金流入
+直接称为“收入”而不加限定。货运/客运均不涉及收入确认、权责发生制或税务口径。
+
+| 概念 | 定义 | 计算基准日期 |
+| --- | --- | --- |
+| 订单记录金额 `gross_order_amount` | 订单上的记录运费 / 票面汇总 | 订单创建日 |
+| 票面金额 `ticket_face_amount` | 出票车票票面合计（含后续退改签票） | 出票日 |
+| 成功支付金额 `successful_payment_amount` | `SUCCEEDED` 且类型 `PAYMENT` 的金额合计 | 支付成功日 |
+| 成功退款金额 `successful_refund_amount` | `SUCCEEDED` 且类型 `REFUND` 的金额合计 | 退款完成日 |
+| 冲正金额 `reversal_amount` | `REVERSED`/`REVERSAL` 流水金额合计 | 冲正完成日 |
+| 净现金流入 `net_cash_collected` | 成功支付 − 成功退款 − 冲正 | 现金事件日 |
+| 改签差价净额 `change_fare_difference_net` | 正差价（补款）− 负差价（退款），不含手续费 | 改签完成日 |
+| 货运结算金额 `freight_settlement_amount` | 运输完成后进入结算的运费（规划） | 结算完成日 |
+
+事件日期口径清单（每个金额指标必须声明使用哪一个）：
+
+- 订单创建日：订单量、订单记录金额；
+- 支付成功日：成功支付金额；
+- 退款完成日：成功退款金额；
+- 改签完成日：改签差价净额、改签手续费；
+- 运输完成日（签收日/到达日）：运输完成量、时效指标；
+- 结算完成日（规划）：货运结算金额。
+
+DWS/ADS 字段命名必须体现口径（如 `*_paid_amount`、`*_net_cash_amount`、
+`*_gross_amount`），不得将“净现金流入”命名为 `revenue`。
+
+### 11.4 通用指标注意事项
 
 1. 分母为 0 时，比率返回 `NULL`，不能返回 0 冒充“0%”。
 2. 计数先按业务键去重，再求和；禁止“先算每日快照总和再除”。
@@ -644,7 +705,8 @@ SCD3 不采用；当前状态查询通过 `is_current = 1` 或版本区间完成
 2. ODS 是否引入 CDC（如 Debezium）以及物理删除捕获方式，需在 Batch 4/5 决定。
 3. 订单金额在明细间是否需要分摊；当前设计禁止直接跨明细行求和订单总额。
 4. 快照事实每日全量存储的体积与保留周期需要根据 Batch 1 数据规模评估。
-5. 维度 SCD 的 `effective_to` 使用 `NULL` 还是哨兵值，需在 Batch 2 统一。
-6. 客运收入、退款、改签差价的最终展示口径需与业务需求确认。
-7. 班次延误阈值、轨迹及时性 SLA、异常率告警阈值需在 Batch 2/7 数据验证后确定。
-8. 日期时区在跨日运输和跨零点班次中的归属需通过专门测试场景验证。
+5. 客运退款、改签差价的最终展示口径需与 Batch 1 实现联调确认（现金口径原则已定）。
+6. 班次延误阈值、轨迹及时性 SLA、异常率告警阈值需在 Batch 2/7 数据验证后确定。
+7. 日期时区在跨日运输和跨零点班次中的归属需通过专门测试场景验证。
+
+已解决：SCD2 当前版本 `effective_to` 已统一为 `NULL`（见 7.2）。

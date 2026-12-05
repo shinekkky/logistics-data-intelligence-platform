@@ -1,0 +1,124 @@
+# ---------------------------------------------------------------------------
+# Secrets and local environment
+# ---------------------------------------------------------------------------
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+config/local/
+config/*.local.*
+
+# ---------------------------------------------------------------------------
+# Python
+# ---------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.pyright/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+build/
+dist/
+*.egg-info/
+.eggs/
+.venv/
+venv/
+env/
+.conda/
+
+# ---------------------------------------------------------------------------
+# IDE and OS
+# ---------------------------------------------------------------------------
+.idea/
+.vscode/
+!.vscode/extensions.json
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---------------------------------------------------------------------------
+# Generated and real business data
+# data/samples may contain a small number of clearly labelled synthetic samples.
+# ---------------------------------------------------------------------------
+data/raw/*
+!data/raw/.gitkeep
+data/processed/*
+!data/processed/.gitkeep
+data/samples/*
+!data/samples/.gitkeep
+!data/samples/README.md
+!data/samples/*.sample.csv
+data/**/*.private.*
+data/**/*.production.*
+*.secret.*
+
+# ---------------------------------------------------------------------------
+# Logs, temporary files, and local checkpoints
+# ---------------------------------------------------------------------------
+logs/
+log/
+*.log
+*.tmp
+*.temp
+.tmp/
+temp/
+checkpoints/
+.hadoop/
+.metastore/
+derby.log
+spark-warehouse/
+metastore_db/
+
+# ---------------------------------------------------------------------------
+# Large binary and data artifacts
+# ---------------------------------------------------------------------------
+*.parquet
+*.orc
+*.avro
+*.feather
+*.arrow
+*.h5
+*.hdf5
+*.pkl
+*.pickle
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.7z
+*.rar
+*.gz
+*.bz2
+*.xz
+*.iso
+*.jar
+*.bin
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.mp4
+*.mov
+*.avi
+faiss_index/
+chroma_db/
+
+# ---------------------------------------------------------------------------
+# Dependency locks and runtime artifacts intentionally not committed yet
+# ---------------------------------------------------------------------------
+poetry.lock
+Pipfile.lock
+.airflow/
+airflow.cfg
